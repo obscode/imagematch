@@ -19,9 +19,10 @@
 import gc
 import time,os
 import subprocess
-from .fitsutils import qdump, qload
+from .fitsutils import qdump, qload, getHeader
 from .VTKHelperFunctions import *  # all start with VTK, so this is okay :)
 from .ReadSex import readsex
+from . import __version__ as version
 from astropy.io import fits as FITS
 from astropy.io import ascii
 from astropy.stats import gaussian_fwhm_to_sigma as f2s
@@ -30,7 +31,6 @@ import numpy as np
 from .GaussianBG import GaussianBG
 from .basis import abasis,mbasis,svdfit
 from .npextras import bwt, divz, between
-from .fitsutils import qdump
 from numpy import linalg
 from scipy.ndimage import map_coordinates
 from astropy.convolution import convolve_fft, Gaussian2DKernel
@@ -94,6 +94,40 @@ def headerVal(val, hdr, convert=float):
       return convert(retval)
    else:
       return retval
+
+def tempInfo(difffile, tempfile, reverse=False):
+   '''Update the header of the difference image with information from the
+   template observation.'''
+   h = getHeader(difffile)
+   temph = getHeader(tempfile)
+   telescope = temph.get("TELESCOP", "Unknown")
+   instrument = temph.get("INSTRUME", "Unknown")
+   filename = temph.get("FILENAME", None)
+   night = temph.get("NIGHT", None)
+   fwhm = temph.get("FWHM", -1)
+   date = temph.get('UT-DATE', None)
+   time = temph.get('UT-TIME', None)
+   if date is not None and time is not None:
+      datetime = date + "T" + time
+   else:
+      datetime = "unknown"
+   if filename is not None and night is not None:
+      filename = night + '/' + filename
+   else:
+      filename = os.path.basename(os.path.realpath(tempfile))
+
+   hists = [('HISTORY',f"TEMPSUB:  ImageMatch {version} template subtraction"),
+            ('HISTORY',f"TEMPSUB:  telescope: {telescope}"),
+            ('HISTORY',f"TEMPSUB:  instrument: {instrument}"),
+            ('HISTORY',f"TEMPSUB:  filename: {filename}"),
+            ('HISTORY',f"TEMPSUB:  date = {datetime}")]
+   if fwhm > 0: hists.append(('HISTORY', f"TEMPSUB:  template FWHM = {fwhm:.3f}"))
+   if reverse:
+      hists.append(('HISTORY', "TEMPSUB:  Reverse matching"))
+   else:
+      hists.append(('HISTORY', "TEMPSUB:  Forward matching"))
+   return hists
+   
 
 class Point:
    ''' A class that corresponds to a point on the image.  It can either be in
@@ -595,7 +629,6 @@ class Observation:
 
       # If specified, remove distant points from SN location
       if self.maxdist > 0 and self.snpos is not None:
-         print("Here!")
          # throw out distant points for coordinate transformation
          sni,snj = self.snpos.topixel()
          dists = np.sqrt((x-sni)**2 + (y - snj)**2)
@@ -1200,6 +1233,7 @@ class Observation:
          gids = (mask == 1).astype(np.float32)
       else:
          gids = np.ones(self.data.shape,np.float32)
+      gids = gids*np.equal(self.seg, 0).astype(np.float32)
 
       for uk in range(Niter):
          if uk:
@@ -1285,11 +1319,12 @@ class Observation:
       # Lower-cut. Reject data less than lcut
 
       # Take out data that is explicitly set to zero. Hmmmmmm....
-      zids = np.equal(self.data, 0.0).astype(np.float32)
-      zids = VTKGauss(zids, gwid, numret=1)
+      #zids = np.equal(self.data, 0.0).astype(np.float32)
+      #zids = VTKGauss(zids, gwid, numret=1)
       # note by using np.less(zids, 0.02), we're effectively doing a fuzzy 
       #  'not'
-      wt = VTKMultiply(seg, VTKMultiply(mseg, np.less(zids, 0.02)))
+      #wt = VTKMultiply(seg, VTKMultiply(mseg, np.less(zids, 0.02)))
+      wt = VTKMultiply(seg, mseg)
       if self.verb > 1:
          qdump('wt0.fits', wt)
 
@@ -1823,6 +1858,7 @@ class Observation:
          if self.pwid > -1 and self.verb > 1: qdump(self.psfgrid,self.grid)
       if subt:
          ids = np.indices(self.match.shape)
+         hists = tempInfo(self.image, self.master.image, reverse=self.rev)
          if self.rev: 
             if diff_size is not None and snx is not None and sny is not None:
                dists = np.sqrt(np.power(ids[1]-snx,2) + \
@@ -1839,7 +1875,8 @@ class Observation:
                      (self.timage-self.tbg)*\
                      self.exptime/self.master.exptime/self.fluxrat)
                fulldiff = diff
-            qdump(self.difference,diff,self.image, extras=[('BACKGND',self.bg)])
+            qdump(self.difference,diff,self.image, extras=[('BACKGND',self.bg)]+hists)
+
             if self.verb: qdump(self.resids,np.greater(self.wt,0)*fulldiff,self.image)
             if snx is not None and sny is not None:
                if self.verb: qdump(self.diffpostage, 
@@ -1876,7 +1913,7 @@ class Observation:
                fulldiff = diff
                if self.sigimage is not None and self.master.sigimage is not None:
                   var = np.power(self.csigma, 2) + np.power(self.sigma, 2) 
-            qdump(self.difference,diff,self.image, extras=[('BACKGND',self.bg)])
+            qdump(self.difference,diff,self.image, extras=[('BACKGND',self.bg)]+hists)
             if self.verb: qdump(self.resids,np.greater(self.wt,0)*fulldiff,self.image)
             if snx is not None and sny is not None and self.verb:
                qdump(self.diffpostage, (self.data-self.match)\
